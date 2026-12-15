@@ -8,7 +8,7 @@
 import { LyricRenderer } from '@/utils/LyricRenderer/LyricRenderer';
 import { fcmAudioPlayer } from '@/utils/audio';
 import { LyricLine } from '@/utils/parseLyric';
-import { ref, watch, onMounted, nextTick } from 'vue';
+import { ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 
 const props = defineProps<{
   lyrics: LyricLine[];
@@ -17,13 +17,25 @@ const props = defineProps<{
 
 let lyricPlayer: LyricRenderer | null = null;
 const canvasRef = ref<HTMLCanvasElement>();
+
+const readPlayerTime = () => fcmAudioPlayer.currentTime * 1000;
+
+function syncTimeSource() {
+  if (!lyricPlayer) return;
+  if (props.isShow && fcmAudioPlayer.playing) {
+    lyricPlayer.setTimeSource(readPlayerTime);
+  } else {
+    lyricPlayer.setTimeSource(null);
+  }
+}
+
 function initLyricPlayer() {
   if (!lyricPlayer && canvasRef.value) {
-    const canvas = canvasRef.value;
     lyricPlayer = new LyricRenderer({
-      canvas,
+      canvas: canvasRef.value,
     });
     lyricPlayer.setLyric(props.lyrics);
+    syncTimeSource();
   }
 }
 
@@ -48,10 +60,10 @@ watch(
     if (isShow) {
       nextTick(() => {
         lyricPlayer?.onResize();
-        if (fcmAudioPlayer.playing) {
-          animation();
-        }
+        syncTimeSource();
       });
+    } else {
+      syncTimeSource();
     }
   },
   {
@@ -59,27 +71,17 @@ watch(
   }
 );
 
-// request animation frame
-let animationFrameId: number | null = null;
-function animation() {
-  if (lyricPlayer) {
-    animationFrameId = requestAnimationFrame(() => {
-      lyricPlayer?.setCurrentTime(fcmAudioPlayer.currentTime * 1000);
-      animation();
-    });
-  }
-}
+const handlePlay = () => syncTimeSource();
+const handlePause = () => syncTimeSource();
+fcmAudioPlayer.on('play', handlePlay);
+fcmAudioPlayer.on('pause', handlePause);
 
-fcmAudioPlayer.on('play', () => {
-  if (props.isShow) {
-    animation();
-  }
-});
-fcmAudioPlayer.on('pause', () => {
-  if (animationFrameId) {
-    cancelAnimationFrame(animationFrameId);
-    animationFrameId = null;
-  }
+onBeforeUnmount(() => {
+  fcmAudioPlayer.off('play', handlePlay);
+  fcmAudioPlayer.off('pause', handlePause);
+  lyricPlayer?.setTimeSource(null);
+  lyricPlayer?.destroy();
+  lyricPlayer = null;
 });
 </script>
 
@@ -87,7 +89,6 @@ fcmAudioPlayer.on('pause', () => {
 .lyrics {
   height: 100%;
   width: 100%;
-  height: 100%;
   position: relative;
   overflow: hidden;
 

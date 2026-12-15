@@ -1,4 +1,9 @@
-import { Container, Text, type Renderer } from 'pixi.js';
+import {
+  Container,
+  Text,
+  type DestroyOptions,
+  type Renderer,
+} from 'pixi.js';
 import type { Application } from 'pixi.js';
 import type { BaseLyricLine } from './BaseLyricLine';
 import type { FontStyle, LyricLineOptions } from './interface';
@@ -11,6 +16,7 @@ export class NormalLyricLine extends Container implements BaseLyricLine {
   maxWidth: number;
   style: FontStyle;
   private lineGraphics: LyricWordGraphics;
+  private translateText: Text | null = null;
 
   constructor(options: LyricLineOptions) {
     super();
@@ -37,8 +43,9 @@ export class NormalLyricLine extends Container implements BaseLyricLine {
       return;
     }
 
-    const { graphics, mask } = this.lineGraphics.renderData;
-    this.addChild(graphics, mask);
+    const { normalSprite, highlightSprite, height } =
+      this.lineGraphics.renderData;
+    this.addChild(normalSprite, highlightSprite);
 
     if (lyric.translateText) {
       const translateText = new Text({
@@ -52,7 +59,8 @@ export class NormalLyricLine extends Container implements BaseLyricLine {
         },
         alpha: this.style.normal.alpha,
       });
-      translateText.y += mask.height;
+      translateText.y += height;
+      this.translateText = translateText;
       this.addChild(translateText);
     }
   }
@@ -65,11 +73,17 @@ export class NormalLyricLine extends Container implements BaseLyricLine {
     this.lineGraphics.clearHighlight();
   }
 
-  updateMask(): void {
-    this.lineGraphics.applyMask();
+  setStyle(style: FontStyle): void {
+    this.style = style;
+    this.lineGraphics.setStyle(style);
+    if (this.translateText) {
+      this.translateText.style.fill = style.normal.color;
+      this.translateText.alpha = style.normal.alpha ?? 1;
+    }
   }
 
-  removeMask(): void {
-    this.lineGraphics.removeMask();
+  destroy(options?: DestroyOptions): void {
+    this.lineGraphics.destroy();
+    super.destroy(options);
   }
 }

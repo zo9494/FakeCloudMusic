@@ -7,72 +7,64 @@ export interface HighlightState {
 }
 
 /**
- * 根据当前时间在歌词数据中定位应高亮的行下标
+ * 在按时间升序排列的歌词中二分查找当前应高亮的行下标
  */
 export function findCurrentLineIndex(
   lyricData: LyricLine[],
   currentTime: number,
-  fallbackIndex: number,
 ): number {
-  for (let i = 0; i < lyricData.length; i++) {
-    const line = lyricData[i];
-    const nextLine = lyricData[i + 1];
+  let low = 0;
+  let high = lyricData.length - 1;
+  let result = -1;
 
-    if (nextLine && currentTime >= line.time && currentTime < nextLine.time) {
-      return i;
-    }
-    if (!nextLine && currentTime >= line.time) {
-      return i;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (lyricData[mid].time <= currentTime) {
+      result = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
     }
   }
 
-  // 兜底：如果当前时间还在上次高亮行的范围内，沿用旧行
-  if (
-    fallbackIndex >= 0 &&
-    fallbackIndex < lyricData.length &&
-    currentTime >= lyricData[fallbackIndex].time
-  ) {
-    return fallbackIndex;
-  }
-
-  return -1;
+  return result;
 }
 
 /**
- * 根据当前时间在逐字歌词行中计算应高亮的词下标及进度
+ * 在逐字歌词行中二分查找当前词下标及进度
  */
 export function findWordHighlightState(
   lineData: LyricLine,
   currentTime: number,
 ): { wordIndex: number; progress: number } {
+  const children = lineData.children;
+  if (!children?.length) {
+    return { wordIndex: -1, progress: 0 };
+  }
+
+  let low = 0;
+  let high = children.length - 1;
   let wordIndex = -1;
-  let progress = 0;
-  let allWordsCompleted = true;
 
-  for (let i = 0; i < (lineData.children?.length ?? 0); i++) {
-    const child = lineData.children![i];
-
-    if (currentTime >= child.time && currentTime < child.time + child.duration) {
-      wordIndex = i;
-      progress = (currentTime - child.time) / child.duration;
-      allWordsCompleted = false;
-      break;
-    } else if (currentTime >= child.time + child.duration) {
-      wordIndex = i;
-      progress = 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (children[mid].time <= currentTime) {
+      wordIndex = mid;
+      low = mid + 1;
     } else {
-      allWordsCompleted = false;
-      break;
+      high = mid - 1;
     }
   }
 
-  if (wordIndex >= 0) {
-    return { wordIndex, progress };
+  if (wordIndex < 0) {
+    return { wordIndex: -1, progress: 0 };
   }
 
-  if (allWordsCompleted) {
-    return { wordIndex: (lineData.children?.length ?? 1) - 1, progress: 1 };
-  }
+  const word = children[wordIndex];
+  const progress =
+    word.duration > 0
+      ? Math.min((currentTime - word.time) / word.duration, 1)
+      : 1;
 
-  return { wordIndex: -1, progress: 0 };
+  return { wordIndex, progress };
 }

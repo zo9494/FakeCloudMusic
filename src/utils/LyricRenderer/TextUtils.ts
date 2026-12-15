@@ -1,28 +1,60 @@
-import type { TextStyle } from 'pixi.js';
-import { Text } from 'pixi.js';
+import { CanvasTextMetrics, TextStyle } from 'pixi.js';
 
 const ENGLISH_WORD_REGEX = /^[a-zA-Z]+(?:[''][a-zA-Z]+)*/;
 
 export class TextUtils {
-  private static tempText: Text | null = null;
+  private static readonly MAX_WRAP_CACHE = 2000;
+  private static measureStyles = new Map<string, TextStyle>();
+  private static wrapCache = new Map<string, string[]>();
+
+  private static getMeasureStyle(style: Partial<TextStyle>): TextStyle {
+    const fontSize = style.fontSize ?? 26;
+    const fontWeight = style.fontWeight ?? 'normal';
+    const key = `${fontSize}|${fontWeight}`;
+
+    let textStyle = this.measureStyles.get(key);
+    if (!textStyle) {
+      textStyle = new TextStyle({ fontSize, fontWeight });
+      this.measureStyles.set(key, textStyle);
+    }
+    return textStyle;
+  }
 
   static getTextWidth(text: string = '', style: Partial<TextStyle>): number {
-    if (!TextUtils.tempText) {
-      TextUtils.tempText = new Text({
-        text,
-        style,
-      });
-      TextUtils.tempText.visible = false;
-    }
-
-    TextUtils.tempText.text = text;
-    return TextUtils.tempText.width;
+    return CanvasTextMetrics.measureText(
+      text,
+      this.getMeasureStyle(style),
+      undefined,
+      false,
+    ).width;
   }
 
   static getTextWrap(
     text: string,
     style: Partial<TextStyle>,
-    maxWidth: number
+    maxWidth: number,
+  ): string[] {
+    const fontSize = style.fontSize ?? 26;
+    const fontWeight = style.fontWeight ?? 'normal';
+    const cacheKey = `${maxWidth}|${fontSize}|${fontWeight}|${text}`;
+
+    const cached = this.wrapCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    const result = this.computeTextWrap(text, style, maxWidth);
+    if (this.wrapCache.size >= this.MAX_WRAP_CACHE) {
+      this.wrapCache.clear();
+    }
+    this.wrapCache.set(cacheKey, result);
+    return result;
+  }
+
+  private static computeTextWrap(
+    text: string,
+    style: Partial<TextStyle>,
+    maxWidth: number,
   ): string[] {
     const result: string[] = [];
 
@@ -115,7 +147,7 @@ export class TextUtils {
   private static breakLongSegment(
     segment: string,
     style: Partial<TextStyle>,
-    maxWidth: number
+    maxWidth: number,
   ): string[] {
     const result: string[] = [];
     let currentPart = '';

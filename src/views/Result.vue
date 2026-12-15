@@ -1,5 +1,5 @@
 <template>
-  <div class="result scrollbar">
+  <div class="result scrollbar" ref="resultRef">
     <p class="result-title">搜索 {{ route.params.keywords }}</p>
     <div class="content">
       <div
@@ -9,7 +9,9 @@
         @dblclick="handlePlay(item.id)"
         @contextmenu="e => handleContextMenu(e, item)"
       >
-        <div class="index">{{ Number(index) + 1 }}</div>
+        <div class="index">
+          {{ (page - 1) * PAGE_SIZE + Number(index) + 1 }}
+        </div>
         <div class="opt">
           <i
             v-if="userStore.hasLike(item.id)"
@@ -40,6 +42,15 @@
         <div class="text-overflow dt">{{ formatDuring(item.duration) }}</div>
       </div>
     </div>
+    <div v-if="total > 0" class="pagination">
+      <NPagination
+        :page="page"
+        :page-size="PAGE_SIZE"
+        :item-count="total"
+        :disabled="loading"
+        @update:page="handlePageChange"
+      />
+    </div>
   </div>
 </template>
 
@@ -48,29 +59,60 @@ import { h, ref, toRaw } from 'vue';
 import { formatDate, formatDuring } from '@/utils/time';
 import { useRoute } from 'vue-router';
 import { service } from '@/utils/request';
-import { useDialog } from 'naive-ui';
+import { useDialog, NPagination } from 'naive-ui';
 import { download } from '@/utils/utils';
 import { getSongDetail } from '@/api/song';
 const route = useRoute();
-const list = ref();
+
+const PAGE_SIZE = 30;
+const list = ref<Search.Song[]>([]);
+const page = ref(1);
+const total = ref(0);
+const loading = ref(false);
+const resultRef = ref<HTMLElement>();
+
+let searchRequestId = 0;
+async function fetchSearch() {
+  const requestId = ++searchRequestId;
+  loading.value = true;
+  try {
+    const res = await service.get<Search.RootObject>('/search', {
+      params: {
+        keywords: route.params.keywords,
+        limit: PAGE_SIZE,
+        offset: (page.value - 1) * PAGE_SIZE,
+        type: 1,
+      },
+    });
+    if (requestId !== searchRequestId) {
+      return;
+    }
+    if (res) {
+      console.log(res.result);
+      list.value = res.result.songs;
+      total.value = res.result.songCount;
+    }
+  } finally {
+    if (requestId === searchRequestId) {
+      loading.value = false;
+    }
+  }
+}
+fetchSearch();
+
+function handlePageChange(value: number) {
+  page.value = value;
+  fetchSearch();
+  resultRef.value?.scrollTo({ top: 0, behavior: 'smooth' });
+}
 
 import { useUserStore } from '@/store/user';
 const userStore = useUserStore();
 import { fcmAudioPlayer } from '@/utils/audio';
 import { ContextMenu } from '@/utils/contextmenu';
-service
-  .get<Search.RootObject>('/search', {
-    params: { keywords: route.params.keywords },
-  })
-  .then(res => {
-    if (res) {
-      console.log(res.result);
-      list.value = res.result.songs;
-    }
-  });
 
-function updateLike(song: Track, isDel = false) {
-  userStore.updateLike(song, isDel);
+function updateLike(song: Search.Song, isDel = false) {
+  userStore.updateLike(song as unknown as Track, isDel);
 }
 
 function handleDev() {
@@ -110,7 +152,7 @@ const contextMenuOptionLabel = {
   [ContextMenuOptionType.addToNextPlay]: '下一首播放',
 };
 
-function handleContextMenu(e: MouseEvent, track: Track) {
+function handleContextMenu(e: MouseEvent, track: Search.Song) {
   const instance = ContextMenu.getInstance();
   instance.setItems([
     {
@@ -150,6 +192,11 @@ function handleContextMenu(e: MouseEvent, track: Track) {
   .content {
     overflow: hidden;
     // height: 100px;
+  }
+  .pagination {
+    display: flex;
+    justify-content: center;
+    padding: 18px 0 6px;
   }
   .playlist-list-item {
     box-sizing: border-box;

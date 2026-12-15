@@ -14,10 +14,24 @@ export const EasingFunctions = {
 };
 
 interface LineAnimationState {
-  originalY: number;
-  targetY: number;
-  originalScale: number;
-  targetScale: number;
+  fromY: number;
+  toY: number;
+  fromScale: number;
+  toScale: number;
+  delay: number;
+  done: boolean;
+}
+
+export interface ScrollStartOptions {
+  fromYs: number[];
+  toYs: number[];
+  fromScales: number[];
+  toScales: number[];
+  targetLineIndex: number;
+  isRewind: boolean;
+  stagger: boolean;
+  onFrame?: () => void;
+  onComplete?: () => void;
 }
 
 export type ScrollUpdateCallback = (
@@ -30,12 +44,10 @@ export class ScrollManager {
   private config: ScrollAnimationConfig;
   private isAnimating: boolean = false;
   private startTime: number = 0;
-  private isRewind: boolean = false;
   private lineStates: LineAnimationState[] = [];
-  private targetLineIndex: number = -1;
   private onUpdate: ScrollUpdateCallback;
+  private onFrame: (() => void) | null = null;
   private onComplete: (() => void) | null = null;
-  private onTick: (() => void) | null = null;
 
   constructor(
     config: ScrollAnimationConfig,
@@ -45,32 +57,49 @@ export class ScrollManager {
     this.onUpdate = onUpdate;
   }
 
-  start(
-    originalPositions: { y: number }[],
-    targetPositions: { y: number }[],
-    originalScales: number[],
-    targetScales: number[],
-    targetLineIndex: number,
-    isRewind: boolean,
-    onComplete?: () => void,
-    onTick?: () => void,
-  ): void {
-    if (this.isAnimating) {
-      this.stop();
+  start(options: ScrollStartOptions): void {
+    this.stop();
+
+    const { duration, delayPerLine } = this.config;
+    const { fromYs, toYs, fromScales, toScales, targetLineIndex } = options;
+    const count = fromYs.length;
+
+    this.lineStates = new Array(count);
+    for (let i = 0; i < count; i++) {
+      let delay = 0;
+      if (options.stagger) {
+        if (options.isRewind) {
+          if (i < targetLineIndex) {
+            delay = (targetLineIndex - i) * delayPerLine;
+          }
+        } else if (i > targetLineIndex) {
+          delay = (i - targetLineIndex) * delayPerLine;
+        }
+      }
+
+      const fromY = fromYs[i] ?? 0;
+      const toY = toYs[i] ?? 0;
+      const fromScale = fromScales[i] ?? 1;
+      const toScale = toScales[i] ?? 1;
+
+      this.lineStates[i] = {
+        fromY,
+        toY,
+        fromScale,
+        toScale,
+        delay,
+        done: fromY === toY && fromScale === toScale,
+      };
     }
 
-    this.lineStates = originalPositions.map((_, i) => ({
-      originalY: originalPositions[i]?.y ?? 0,
-      targetY: targetPositions[i]?.y ?? 0,
-      originalScale: originalScales[i] ?? 1,
-      targetScale: targetScales[i] ?? 1,
-    }));
+    this.startTime = performance.now();
+    this.onFrame = options.onFrame ?? null;
+    this.onComplete = options.onComplete ?? null;
 
-    this.targetLineIndex = targetLineIndex;
-    this.isRewind = isRewind;
-    this.startTime = Date.now();
-    this.onComplete = onComplete ?? null;
-    this.onTick = onTick ?? null;
+    if (count === 0) {
+      this.onComplete?.();
+      return;
+    }
 
     this.isAnimating = true;
     Ticker.shared.add(this.animate, this);
@@ -88,54 +117,44 @@ export class ScrollManager {
   }
 
   private animate = (): void => {
-    this.onTick?.();
+    const elapsed = performance.now() - this.startTime;
+    const duration = this.config.duration;
+    const states = this.lineStates;
+    let allDone = true;
+    let updated = false;
 
-    const elapsed = Date.now() - this.startTime;
-    const totalDuration =
-      this.config.duration +
-      (this.lineStates.length - 1) * this.config.delayPerLine;
-    const overallProgress = Math.min(elapsed / totalDuration, 1);
+    for (let i = 0; i < states.length; i++) {
+      const state = states[i];
+      if (state.done) continue;
 
-    for (let i = 0; i < this.lineStates.length; i++) {
-      const state = this.lineStates[i];
-
-      let lineDelay = 0;
-      if (this.isRewind) {
-        if (i < this.targetLineIndex) {
-          lineDelay = (this.targetLineIndex - i) * this.config.delayPerLine;
-        }
-      } else {
-        if (i > this.targetLineIndex) {
-          lineDelay = (i - this.targetLineIndex) * this.config.delayPerLine;
-        }
+      if (elapsed < state.delay) {
+        allDone = false;
+        continue;
       }
 
-      const lineElapsed = Math.max(0, elapsed - lineDelay);
-      const lineProgress = Math.min(
-        lineElapsed / this.config.duration,
-        1,
-      );
-
-      const easedProgress = this.config.easingFunction(lineProgress);
-
-      const y =
-        state.originalY + (state.targetY - state.originalY) * easedProgress;
-      const scale =
-        state.originalScale +
-        (state.targetScale - state.originalScale) * easedProgress;
-
-      this.onUpdate(i, y, scale);
+      const progress = Math.min((elapsed - state.delay) / duration, 1);
+      if (progress >= 1) {
+        state.done = true;
+        updated = true;
+        this.onUpdate(i, state.toY, state.toScale);
+      } else {
+        allDone = false;
+        updated = true;
+        const eased = this.config.easingFunction(progress);
+        this.onUpdate(
+          i,
+          state.fromY + (state.toY - state.fromY) * eased,
+          state.fromScale + (state.toScale - state.fromScale) * eased,
+        );
+      }
     }
 
-    if (overallProgress >= 1) {
+    if (updated) {
+      this.onFrame?.();
+    }
+
+    if (allDone) {
       this.stop();
-
-      // 确保精确最终位置
-      for (let i = 0; i < this.lineStates.length; i++) {
-        const state = this.lineStates[i];
-        this.onUpdate(i, state.targetY, state.targetScale);
-      }
-
       this.onComplete?.();
     }
   };

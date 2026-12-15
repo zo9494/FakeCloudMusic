@@ -13,6 +13,7 @@ declare namespace Search {
   interface Song {
     id: number;
     name: string;
+    origin_name?: string;
     artists: Artist[];
     album: Album;
     duration: number;
@@ -30,6 +31,7 @@ declare namespace Search {
   interface Album {
     id: number;
     name: string;
+    origin_name?: string;
     artist: Artist;
     publishTime: number;
     size: number;
@@ -43,6 +45,7 @@ declare namespace Search {
   interface Artist {
     id: number;
     name: string;
+    origin_name?: string;
     picUrl?: any;
     alias: any[];
     albumSize: number;

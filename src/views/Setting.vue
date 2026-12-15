@@ -7,6 +7,14 @@
       <h6>下载目录:</h6>
     </section>
 
+    <section class="lyric">
+      <h4>歌词设置</h4>
+      <div class="lyric-item">
+        <span>显示歌词渲染器 FPS</span>
+        <NSwitch v-model:value="showLyricFps" />
+      </div>
+    </section>
+
     <section class="cache">
       <h4>缓存目录：</h4>
       <div class="cache-slider">
@@ -23,9 +31,10 @@
 </template>
 
 <script setup lang="ts">
-import { NSlider, NButton, NProgress } from 'naive-ui';
+import { NSlider, NButton, NProgress, NSwitch } from 'naive-ui';
 import { reactive, computed, onBeforeMount } from 'vue';
 import { round } from 'lodash-es';
+import { showLyricFps } from '@/utils/LyricRenderer/utils/settings';
 const data = reactive({
   clearing: false,
   usedCacheSize: 0,
@@ -68,6 +77,14 @@ async function clearCache() {
 
   &-title {
     margin: 0;
+  }
+  .lyric {
+    &-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 14px;
+    }
   }
   .cache {
     &-size {

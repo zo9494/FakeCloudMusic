@@ -33,6 +33,12 @@ const themeOverrides: GlobalThemeOverrides = {
   Checkbox: {
     textColor: 'var(--font-color)',
   },
+  Pagination: {
+    itemTextColorActive: '#ec4141',
+    itemTextColorHover: '#ec4141',
+    itemTextColorPressed: '#ec4141',
+    itemBorderActive: '1px solid #ec4141',
+  },
 };
 
 //#region theme

@@ -1,4 +1,4 @@
-import { Container, Text, type Renderer } from 'pixi.js';
+import { Container, Text, type DestroyOptions, type Renderer } from 'pixi.js';
 import type { Application } from 'pixi.js';
 import type { BaseLyricLine, IHightlightable } from './BaseLyricLine';
 import type { LyricLineOptions, FontStyle } from './interface';
@@ -17,8 +17,8 @@ class PreciseWord extends Container implements IHightlightable {
       return;
     }
 
-    const { graphics, mask } = this.wordGraphics.renderData;
-    this.addChild(graphics, mask);
+    const { normalSprite, highlightSprite } = this.wordGraphics.renderData;
+    this.addChild(normalSprite, highlightSprite);
   }
 
   highlight(progress: number = 1): void {
@@ -29,12 +29,13 @@ class PreciseWord extends Container implements IHightlightable {
     this.wordGraphics.clearHighlight();
   }
 
-  updateMask(): void {
-    this.wordGraphics.applyMask();
+  setStyle(style: FontStyle): void {
+    this.wordGraphics.setStyle(style);
   }
 
-  removeMask(): void {
-    this.wordGraphics.removeMask();
+  destroy(options?: DestroyOptions): void {
+    this.wordGraphics.destroy();
+    super.destroy(options);
   }
 }
 
@@ -45,6 +46,7 @@ export class PreciseLyricLine extends Container implements BaseLyricLine {
   style: FontStyle;
   private lastHighlightIndex: number = -1;
   private lastHighlightProgress: number = -1;
+  private translateText: Text | null = null;
 
   constructor(options: LyricLineOptions) {
     super();
@@ -55,6 +57,10 @@ export class PreciseLyricLine extends Container implements BaseLyricLine {
   }
 
   highlight(progress: number, highlightIndex: number): void {
+    if (highlightIndex < 0) {
+      this.clearHighlight();
+      return;
+    }
     if (
       highlightIndex === this.lastHighlightIndex &&
       progress === this.lastHighlightProgress
@@ -62,18 +68,22 @@ export class PreciseLyricLine extends Container implements BaseLyricLine {
       return;
     }
 
-    for (let i = 0; i < this.words.length; i++) {
-      if (i > highlightIndex) {
-        break;
+    const prevIndex = this.lastHighlightIndex;
+    if (prevIndex < 0) {
+      for (let i = 0; i < highlightIndex; i++) {
+        this.words[i]?.highlight(1);
       }
-      const wordEl = this.words[i];
-      if (i === highlightIndex) {
-        wordEl.highlight(progress);
-        break;
+    } else if (highlightIndex > prevIndex) {
+      for (let i = prevIndex; i < highlightIndex; i++) {
+        this.words[i]?.highlight(1);
       }
-      wordEl.highlight();
+    } else if (highlightIndex < prevIndex) {
+      for (let i = highlightIndex + 1; i <= prevIndex; i++) {
+        this.words[i]?.clearHighlight();
+      }
     }
 
+    this.words[highlightIndex]?.highlight(progress);
     this.lastHighlightIndex = highlightIndex;
     this.lastHighlightProgress = progress;
   }
@@ -121,27 +131,31 @@ export class PreciseLyricLine extends Container implements BaseLyricLine {
         alpha: this.style.normal.alpha,
       });
       translateText.y = y + maxHeight;
+      this.translateText = translateText;
       this.addChild(translateText);
     }
   }
 
+  setStyle(style: FontStyle): void {
+    this.style = style;
+    for (const word of this.words) {
+      word.setStyle(style);
+    }
+    if (this.translateText) {
+      this.translateText.style.fill = style.normal.color;
+      this.translateText.alpha = style.normal.alpha ?? 1;
+    }
+  }
+
   clearHighlight(): void {
+    if (this.lastHighlightIndex < 0) {
+      return;
+    }
+    const lastIndex = Math.min(this.lastHighlightIndex, this.words.length - 1);
     this.lastHighlightIndex = -1;
     this.lastHighlightProgress = -1;
-    this.words.forEach((wordEl) => {
-      wordEl.clearHighlight();
-    });
-  }
-
-  updateMask(): void {
-    this.words.forEach((wordEl) => {
-      wordEl.updateMask();
-    });
-  }
-
-  removeMask(): void {
-    this.words.forEach((wordEl) => {
-      wordEl.removeMask();
-    });
+    for (let i = 0; i <= lastIndex; i++) {
+      this.words[i]?.clearHighlight();
+    }
   }
 }

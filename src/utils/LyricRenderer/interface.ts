@@ -1,7 +1,6 @@
 import type {
   Application,
   ColorSource,
-  Graphics,
   Sprite,
   TextStyleFontWeight,
 } from 'pixi.js';
@@ -10,8 +9,8 @@ import type { LyricLine } from '../parseLyric';
 export interface LyricWordRenderData {
   height: number;
   width: number;
-  graphics: Graphics;
-  mask: Sprite;
+  normalSprite: Sprite;
+  highlightSprite: Sprite;
 }
 
 export interface LyricLineOptions {

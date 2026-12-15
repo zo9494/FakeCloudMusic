@@ -5,25 +5,43 @@ export class FPSDisplay {
   private lastTime: number = 0;
   private frameCount: number = 0;
   private fps: number = 0;
+  private visible: boolean = true;
+
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    if (visible) {
+      this.lastTime = Date.now();
+      this.frameCount = 0;
+    }
+    if (this.fpsText) {
+      this.fpsText.visible = visible;
+    }
+  }
 
   create(): Text {
-    this.fpsText = new Text({
-      text: 'FPS: 0',
-      style: {
-        fontSize: 18,
-        fill: 'orange',
-      },
-    });
+    if (!this.fpsText) {
+      this.fpsText = new Text({
+        text: 'FPS: 0',
+        style: {
+          fontSize: 18,
+          fill: 'orange',
+        },
+      });
+    }
+    this.fpsText.visible = this.visible;
     return this.fpsText;
   }
 
   addToStage(stage: Container): void {
-    if (this.fpsText) {
+    if (this.fpsText && !this.fpsText.parent) {
       stage.addChild(this.fpsText);
     }
   }
 
   update(viewWidth: number): void {
+    if (!this.visible) {
+      return;
+    }
     const now = Date.now();
     this.frameCount++;
 
