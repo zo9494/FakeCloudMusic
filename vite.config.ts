@@ -146,6 +146,9 @@ export default defineConfig(({ command }) => {
       preprocessorOptions: {
         scss: {
           additionalData: '@use "@/assets/style/variables.scss";',
+          // Vite 4 仍走 sass 的 legacy JS API，这里显式静默该弃用提示
+          // 升级到 Vite >= 5.4 后可改用 api: 'modern-compiler'
+          silenceDeprecations: ['legacy-js-api'],
         },
       },
     },

@@ -1,5 +1,3 @@
-import { Ticker } from 'pixi.js';
-
 export interface ScrollAnimationConfig {
   duration: number;
   delayPerLine: number;
@@ -59,6 +57,8 @@ export class ScrollManager {
 
   start(options: ScrollStartOptions): void {
     this.stop();
+    this.onFrame = null;
+    this.onComplete = null;
 
     const { duration, delayPerLine } = this.config;
     const { fromYs, toYs, fromScales, toScales, targetLineIndex } = options;
@@ -97,26 +97,28 @@ export class ScrollManager {
     this.onComplete = options.onComplete ?? null;
 
     if (count === 0) {
-      this.onComplete?.();
+      const onComplete = this.onComplete;
+      this.onFrame = null;
+      this.onComplete = null;
+      onComplete?.();
       return;
     }
 
     this.isAnimating = true;
-    Ticker.shared.add(this.animate, this);
   }
 
   stop(): void {
-    if (this.isAnimating) {
-      Ticker.shared.remove(this.animate, this);
-      this.isAnimating = false;
-    }
+    this.isAnimating = false;
   }
 
   get running(): boolean {
     return this.isAnimating;
   }
 
-  private animate = (): void => {
+  tick(): void {
+    if (!this.isAnimating) {
+      return;
+    }
     const elapsed = performance.now() - this.startTime;
     const duration = this.config.duration;
     const states = this.lineStates;
@@ -154,8 +156,11 @@ export class ScrollManager {
     }
 
     if (allDone) {
+      const onComplete = this.onComplete;
       this.stop();
-      this.onComplete?.();
+      this.onFrame = null;
+      this.onComplete = null;
+      onComplete?.();
     }
-  };
+  }
 }

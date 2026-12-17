@@ -51,8 +51,8 @@
     "vue-virtual-scroller": "2.0.0-beta.8"
   },
   "dependencies": {
-    "@unblockneteasemusic/server": "^0.28.0",
-    "NeteaseCloudMusicApi": "^4.32.0"
+    "@unblockneteasemusic/server": "^0.29.0",
+    "NeteaseCloudMusicApi": "^4.34.1"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

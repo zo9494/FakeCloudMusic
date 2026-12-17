@@ -34,6 +34,7 @@ function initLyricPlayer() {
     lyricPlayer = new LyricRenderer({
       canvas: canvasRef.value,
     });
+    lyricPlayer.setActive(props.isShow);
     lyricPlayer.setLyric(props.lyrics);
     syncTimeSource();
   }
@@ -58,12 +59,14 @@ watch(
   () => props.isShow,
   isShow => {
     if (isShow) {
+      lyricPlayer?.setActive(true);
       nextTick(() => {
         lyricPlayer?.onResize();
         syncTimeSource();
       });
     } else {
       syncTimeSource();
+      lyricPlayer?.setActive(false);
     }
   },
   {

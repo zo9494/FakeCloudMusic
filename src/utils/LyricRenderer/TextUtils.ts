@@ -4,8 +4,10 @@ const ENGLISH_WORD_REGEX = /^[a-zA-Z]+(?:[''][a-zA-Z]+)*/;
 
 export class TextUtils {
   private static readonly MAX_WRAP_CACHE = 2000;
+  private static readonly MAX_CHAR_WIDTH_CACHE = 4000;
   private static measureStyles = new Map<string, TextStyle>();
   private static wrapCache = new Map<string, string[]>();
+  private static charWidthCache = new Map<string, number>();
 
   private static getMeasureStyle(style: Partial<TextStyle>): TextStyle {
     const fontSize = style.fontSize ?? 26;
@@ -21,6 +23,29 @@ export class TextUtils {
   }
 
   static getTextWidth(text: string = '', style: Partial<TextStyle>): number {
+    if (text.length === 1) {
+      const fontSize = style.fontSize ?? 26;
+      const fontWeight = style.fontWeight ?? 'normal';
+      const key = `${fontSize}|${fontWeight}|${text}`;
+      const cached = this.charWidthCache.get(key);
+      if (cached !== undefined) {
+        return cached;
+      }
+      const width = CanvasTextMetrics.measureText(
+        text,
+        this.getMeasureStyle(style),
+        undefined,
+        false,
+      ).width;
+      if (this.charWidthCache.size >= this.MAX_CHAR_WIDTH_CACHE) {
+        const oldestKey = this.charWidthCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.charWidthCache.delete(oldestKey);
+        }
+      }
+      this.charWidthCache.set(key, width);
+      return width;
+    }
     return CanvasTextMetrics.measureText(
       text,
       this.getMeasureStyle(style),
@@ -64,6 +89,7 @@ export class TextUtils {
 
     const segments = this.splitTextIntoSegments(text);
     let currentLine = '';
+    let currentLineWidth = 0;
 
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i];
@@ -72,17 +98,17 @@ export class TextUtils {
         continue;
       }
 
-      const testLine = currentLine + segment;
-      const testWidth = this.getTextWidth(testLine, style);
+      const segmentWidth = this.getTextWidth(segment, style);
+      const testWidth = currentLineWidth + segmentWidth;
 
       if (testWidth <= maxWidth) {
-        currentLine = testLine;
+        currentLine += segment;
+        currentLineWidth = testWidth;
       } else {
         if (currentLine) {
           result.push(currentLine.trim());
         }
 
-        const segmentWidth = this.getTextWidth(segment, style);
         if (segmentWidth > maxWidth) {
           const splitSegments = this.breakLongSegment(segment, style, maxWidth);
 
@@ -91,8 +117,10 @@ export class TextUtils {
           }
 
           currentLine = splitSegments[splitSegments.length - 1];
+          currentLineWidth = this.getTextWidth(currentLine, style);
         } else {
           currentLine = this.isWhitespace(segment) ? '' : segment;
+          currentLineWidth = currentLine ? segmentWidth : 0;
         }
       }
     }
@@ -151,48 +179,59 @@ export class TextUtils {
   ): string[] {
     const result: string[] = [];
     let currentPart = '';
+    let currentPartWidth = 0;
+    const charWidths = new Array<number>(segment.length);
+    for (let i = 0; i < segment.length; i++) {
+      charWidths[i] = this.getTextWidth(segment[i], style);
+    }
 
     const isEnglish = this.isEnglishWord(segment);
 
     if (isEnglish && segment.length > 3) {
       for (let i = 0; i < segment.length; i++) {
         const char = segment[i];
-        const testPart = currentPart + char;
-        const testWidth = this.getTextWidth(testPart, style);
+        const charWidth = charWidths[i];
+        const testWidth = currentPartWidth + charWidth;
 
         const nextChar = i < segment.length - 1 ? segment[i + 1] : '';
         const isBeforeApostrophe = nextChar === "'" || nextChar === '’';
 
         if (testWidth <= maxWidth) {
-          currentPart = testPart;
+          currentPart += char;
+          currentPartWidth = testWidth;
         } else {
           if (currentPart) {
             if (isBeforeApostrophe && currentPart.length > 1) {
               const lastChar = currentPart[currentPart.length - 1];
               result.push(currentPart.slice(0, -1));
               currentPart = lastChar + char;
+              currentPartWidth = charWidths[i - 1] + charWidth;
             } else {
               result.push(currentPart);
               currentPart = char;
+              currentPartWidth = charWidth;
             }
           } else {
             currentPart = char;
+            currentPartWidth = charWidth;
           }
         }
       }
     } else {
       for (let i = 0; i < segment.length; i++) {
         const char = segment[i];
-        const testPart = currentPart + char;
-        const testWidth = this.getTextWidth(testPart, style);
+        const charWidth = charWidths[i];
+        const testWidth = currentPartWidth + charWidth;
 
         if (testWidth <= maxWidth) {
-          currentPart = testPart;
+          currentPart += char;
+          currentPartWidth = testWidth;
         } else {
           if (currentPart) {
             result.push(currentPart);
           }
           currentPart = char;
+          currentPartWidth = charWidth;
         }
       }
     }

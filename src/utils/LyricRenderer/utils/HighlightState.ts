@@ -6,6 +6,11 @@ export interface HighlightState {
   progress: number;
 }
 
+export interface WordHighlightState {
+  wordIndex: number;
+  progress: number;
+}
+
 /**
  * 在按时间升序排列的歌词中二分查找当前应高亮的行下标
  */
@@ -31,40 +36,65 @@ export function findCurrentLineIndex(
 }
 
 /**
- * 在逐字歌词行中二分查找当前词下标及进度
+ * 在逐字歌词行中查找当前词下标及进度；支持传入上次词下标作为提示复用结果
  */
 export function findWordHighlightState(
   lineData: LyricLine,
   currentTime: number,
-): { wordIndex: number; progress: number } {
+  hintIndex: number = -1,
+  out?: WordHighlightState,
+): WordHighlightState {
   const children = lineData.children;
+  const state = out ?? { wordIndex: -1, progress: 0 };
   if (!children?.length) {
-    return { wordIndex: -1, progress: 0 };
+    state.wordIndex = -1;
+    state.progress = 0;
+    return state;
   }
 
-  let low = 0;
-  let high = children.length - 1;
   let wordIndex = -1;
+  if (hintIndex >= 0 && hintIndex < children.length) {
+    const hint = children[hintIndex];
+    if (
+      currentTime >= hint.time &&
+      (hintIndex + 1 >= children.length ||
+        currentTime < children[hintIndex + 1].time)
+    ) {
+      wordIndex = hintIndex;
+    }
+  } else if (hintIndex < 0 && currentTime < children[0].time) {
+    state.wordIndex = -1;
+    state.progress = 0;
+    return state;
+  }
 
-  while (low <= high) {
-    const mid = (low + high) >> 1;
-    if (children[mid].time <= currentTime) {
-      wordIndex = mid;
-      low = mid + 1;
-    } else {
-      high = mid - 1;
+  if (wordIndex < 0) {
+    let low = 0;
+    let high = children.length - 1;
+
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      if (children[mid].time <= currentTime) {
+        wordIndex = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
     }
   }
 
   if (wordIndex < 0) {
-    return { wordIndex: -1, progress: 0 };
+    state.wordIndex = -1;
+    state.progress = 0;
+    return state;
   }
 
   const word = children[wordIndex];
-  const progress =
+  state.wordIndex = wordIndex;
+  state.progress =
     word.duration > 0
       ? Math.min((currentTime - word.time) / word.duration, 1)
       : 1;
 
-  return { wordIndex, progress };
+  return state;
 }

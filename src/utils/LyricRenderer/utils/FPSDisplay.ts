@@ -10,12 +10,17 @@ export class FPSDisplay {
   setVisible(visible: boolean): void {
     this.visible = visible;
     if (visible) {
-      this.lastTime = Date.now();
-      this.frameCount = 0;
+      this.resetClock();
     }
     if (this.fpsText) {
       this.fpsText.visible = visible;
     }
+  }
+
+  /** 渲染循环重新启动时重置统计窗口，避免把空闲时间计入帧率 */
+  resetClock(): void {
+    this.lastTime = Date.now();
+    this.frameCount = 0;
   }
 
   create(): Text {

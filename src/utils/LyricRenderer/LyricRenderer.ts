@@ -1,4 +1,4 @@
-import { Application, Container, Ticker } from 'pixi.js';
+import { Application, Container, UPDATE_PRIORITY } from 'pixi.js';
 import { debounce } from 'lodash-es';
 import { watch } from 'vue';
 import type { WatchStopHandle } from 'vue';
@@ -18,13 +18,17 @@ import {
   findCurrentLineIndex,
   findWordHighlightState,
 } from './utils/HighlightState';
+import type { WordHighlightState } from './utils/HighlightState';
 import { logElementCount } from './utils/debug';
+import { clearTextTextureCache } from './LyricWordGraphics';
 import { measureLyricLineHeight } from './utils/LineMetrics';
 import { showLyricFps } from './utils/settings';
 
 interface LyricCanvasOptions {
   canvas: HTMLCanvasElement;
 }
+
+const MAX_RENDER_RESOLUTION = 2;
 
 interface LyricLineState {
   y: number;
@@ -68,6 +72,14 @@ export class LyricRenderer {
   private debouncedResize: ReturnType<typeof debounce>;
   private lineStates: LyricLineState[] = [];
   private lineLayer: Container;
+  private renderedStartIndex: number = 0;
+  private renderedEndIndex: number = 0;
+  private wordHighlightIndex: number = -1;
+  private readonly wordHighlightState: WordHighlightState = {
+    wordIndex: -1,
+    progress: 0,
+  };
+  private pendingWheelDelta: number = 0;
 
   // 缩放过渡动画状态（由 onTick 统一驱动）
   private scaleAnimActive: boolean = false;
@@ -76,6 +88,7 @@ export class LyricRenderer {
 
   // 外部时间源，由 Pixi Ticker 统一驱动播放进度
   private timeSource: (() => number) | null = null;
+  private active: boolean = true;
 
   // 鼠标滚轮相关状态
   private isUserScrolling: boolean = false;
@@ -102,7 +115,12 @@ export class LyricRenderer {
     this.fpsDisplay = new FPSDisplay();
     this.fpsVisibleWatch = watch(
       showLyricFps,
-      visible => this.fpsDisplay.setVisible(visible),
+      visible => {
+        this.fpsDisplay.setVisible(visible);
+        if (visible) {
+          this.requestRender();
+        }
+      },
       { immediate: true }
     );
     this.scrollManager = new ScrollManager(
@@ -124,7 +142,7 @@ export class LyricRenderer {
   private async init(): Promise<void> {
     await this.app.init({
       canvas: this.canvas,
-      resolution: window.devicePixelRatio || 1,
+      resolution: Math.min(window.devicePixelRatio || 1, MAX_RENDER_RESOLUTION),
       autoDensity: true,
       powerPreference: 'low-power',
       backgroundAlpha: 0,
@@ -139,35 +157,118 @@ export class LyricRenderer {
 
     this.updateViewDimensions();
     this.app.stage.addChild(this.lineLayer);
-    Ticker.shared.add(this.onTick, this);
+    this.app.ticker.add(this.onTick, this);
+    this.app.ticker.add(this.checkIdle, this, UPDATE_PRIORITY.UTILITY);
 
     this.themeUnsubscribe = createThemeListener(isDark => {
       const nextStyle = getStyleForTheme(isDark);
       if (nextStyle === this.style) {
-        this.onResize();
         return;
       }
       this.applyStyle(nextStyle);
     });
     window.addEventListener('resize', this.debouncedResize);
+
+    if (!this.active) {
+      this.app.ticker.stop();
+    }
   }
 
   private async whenReady(): Promise<void> {
     await this.initialized;
   }
 
-  /** 每帧推进外部时间源、FPS 与缩放过渡动画 */
+  /** 每帧推进外部时间源、滚动、缩放过渡动画与 FPS */
   private onTick = (): void => {
+    if (this.pendingWheelDelta !== 0) {
+      const delta = this.pendingWheelDelta;
+      this.pendingWheelDelta = 0;
+      this.applyWheelScroll(delta);
+    }
     if (this.timeSource) {
       this.setCurrentTime(this.timeSource());
     }
-    this.fpsDisplay.update(this.viewWidth);
+    this.scrollManager.tick();
     this.updateScaleAnimation();
+    this.fpsDisplay.update(this.viewWidth);
   };
+
+  /** 渲染完成后的空闲检查：无播放任务和动画时停止 ticker */
+  private checkIdle = (): void => {
+    if (!this.active) {
+      return;
+    }
+    if (
+      this.timeSource === null &&
+      !this.scrollManager.running &&
+      !this.scaleAnimActive
+    ) {
+      this.app.ticker.stop();
+    }
+  };
+
+  private ensureTickerRunning(): void {
+    if (this.destroyed || !this.active || !this.app.ticker) {
+      return;
+    }
+    if (!this.app.ticker.started) {
+      this.fpsDisplay.resetClock();
+      this.app.ticker.start();
+    }
+  }
+
+  private requestRender(): void {
+    this.ensureTickerRunning();
+  }
 
   /** 设置播放时间来源；传 null 停止自动推进，由 Pixi Ticker 统一调度 */
   setTimeSource(source: (() => number) | null): void {
     this.timeSource = source;
+    if (source) {
+      this.ensureTickerRunning();
+    }
+  }
+
+  /** 控制渲染器是否激活；不可见时停止 ticker 并结束进行中的动画 */
+  setActive(active: boolean): void {
+    if (this.destroyed || this.active === active) {
+      return;
+    }
+    this.active = active;
+    if (!active) {
+      this.finishAnimations();
+      if (this.app.ticker) {
+        this.app.ticker.stop();
+      }
+      return;
+    }
+    this.ensureTickerRunning();
+  }
+
+  /** 立即结束滚动与缩放动画，将布局对齐到当前高亮行 */
+  private finishAnimations(): void {
+    this.pendingWheelDelta = 0;
+    this.clearUserScrollTimer();
+    this.isUserScrolling = false;
+    this.hasWheelOffset = false;
+    if (this.scrollManager.running) {
+      this.scrollManager.stop();
+    }
+    this.scaleAnimActive = false;
+    const states = this.lineStates;
+    if (states.length === 0) {
+      return;
+    }
+    for (let i = 0; i < states.length; i++) {
+      const state = states[i];
+      state.scale = state.targetScale;
+      state.spacing = state.height * state.scale + this.lineGap;
+    }
+    if (this.currentLineIndex >= 0 && this.currentLineIndex < states.length) {
+      this.repositionToLine(this.currentLineIndex);
+    } else {
+      this.syncLineObjects();
+    }
   }
 
   destroy(): void {
@@ -175,6 +276,7 @@ export class LyricRenderer {
       return;
     }
     this.destroyed = true;
+    this.active = false;
     this.timeSource = null;
     this.scrollManager.stop();
     this.scaleAnimActive = false;
@@ -182,7 +284,11 @@ export class LyricRenderer {
       this.fpsVisibleWatch();
       this.fpsVisibleWatch = null;
     }
-    Ticker.shared.remove(this.onTick, this);
+    if (this.app.ticker) {
+      this.app.ticker.remove(this.onTick, this);
+      this.app.ticker.remove(this.checkIdle, this);
+      this.app.ticker.stop();
+    }
     window.removeEventListener('resize', this.debouncedResize);
     this.debouncedResize.cancel();
     this.wheelTarget.removeEventListener('wheel', this.handleWheel);
@@ -197,6 +303,7 @@ export class LyricRenderer {
     if (this.app.renderer) {
       this.app.stage.removeChildren();
       this.clearLineObjects();
+      clearTextTextureCache(this.app);
       this.lineLayer.destroy();
       this.fpsDisplay.destroy();
       this.app.destroy();
@@ -210,8 +317,8 @@ export class LyricRenderer {
     this.viewWidth = this.canvas.parentElement?.clientWidth || 0;
   }
 
-  /** 窗口尺寸变化时重建布局 */
-  async onResize(): Promise<void> {
+  /** 按当前视图尺寸重建布局；尺寸不变时跳过，避免无意义重建 */
+  private async rebuildLayout(): Promise<void> {
     if (this.destroyed || !this.app.renderer || !this.canvas) {
       return;
     }
@@ -221,9 +328,33 @@ export class LyricRenderer {
 
     if (this.lyricData.length > 0) {
       await this.createLyric(this.lyricData);
+    } else {
+      this.requestRender();
     }
 
     this.fpsDisplay.reposition(this.viewWidth);
+  }
+
+  /** 窗口尺寸变化时重建布局 */
+  async onResize(): Promise<void> {
+    if (this.destroyed || !this.app.renderer || !this.canvas) {
+      return;
+    }
+
+    const prevWidth = this.viewWidth;
+    const prevHeight = this.viewHeight;
+    this.updateViewDimensions();
+    const sizeChanged =
+      prevWidth !== this.viewWidth || prevHeight !== this.viewHeight;
+    const needsLayout =
+      this.lyricData.length > 0 &&
+      this.lineStates.length !== this.lyricData.length;
+
+    if (!sizeChanged && !needsLayout) {
+      return;
+    }
+
+    await this.rebuildLayout();
   }
 
   /** 主题切换时尽量增量换色；仅字体度量变化或无行时才整体重建 */
@@ -236,13 +367,14 @@ export class LyricRenderer {
       prevStyle.fontWeight !== style.fontWeight ||
       this.lineStates.length === 0
     ) {
-      this.onResize();
+      void this.rebuildLayout();
       return;
     }
 
     for (const state of this.lineStates) {
       state.lineEl?.setStyle(style);
     }
+    this.requestRender();
   }
 
   //  歌词数据注入
@@ -255,10 +387,14 @@ export class LyricRenderer {
     // 停止所有进行中的动画
     this.scrollManager.stop();
     this.scaleAnimActive = false;
+    this.pendingWheelDelta = 0;
     // 重置状态，确保新歌词从头开始高亮
     this.currentLineIndex = -1;
     this.currentTime = 0;
     this.previousTime = 0;
+    this.wordHighlightIndex = -1;
+    this.wordHighlightState.wordIndex = -1;
+    this.wordHighlightState.progress = 0;
     this.lyricData = lyric;
     this.createLyric(lyric);
   }
@@ -270,6 +406,7 @@ export class LyricRenderer {
     this.clearUserScrollTimer();
     this.isUserScrolling = false;
     this.hasWheelOffset = false;
+    this.pendingWheelDelta = 0;
     this.scrollManager.stop();
     this.scaleAnimActive = false;
     const token = ++this.renderToken;
@@ -279,6 +416,9 @@ export class LyricRenderer {
       return;
     }
     this.updateViewDimensions();
+    this.wordHighlightIndex = -1;
+    this.wordHighlightState.wordIndex = -1;
+    this.wordHighlightState.progress = 0;
 
     const availableWidth = Math.max(this.viewWidth - 20, 100);
     const resolution = this.app.renderer.resolution;
@@ -334,6 +474,7 @@ export class LyricRenderer {
 
     this.fpsDisplay.create();
     this.fpsDisplay.addToStage(this.app.stage);
+    this.requestRender();
   }
 
   private clearLineObjects(): void {
@@ -345,6 +486,8 @@ export class LyricRenderer {
       }
     }
     this.lineStates = [];
+    this.renderedStartIndex = 0;
+    this.renderedEndIndex = 0;
   }
 
   /** 工厂：根据歌词行是否有 children 决定创建普通行还是逐字行 */
@@ -386,19 +529,45 @@ export class LyricRenderer {
     const windowTop = -buffer;
     const windowBottom = this.viewHeight + buffer;
 
-    for (let index = 0; index < states.length; index++) {
+    // 行底部随索引单调递增，二分定位窗口内首个/末个需要处理的行
+    let low = 0;
+    let high = states.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      const state = states[mid];
+      if (state.y + state.height * state.scale <= windowTop) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    const startIndex = low;
+
+    let endIndex = startIndex;
+    while (endIndex < states.length && states[endIndex].y < windowBottom) {
+      endIndex++;
+    }
+
+    const prevStart = this.renderedStartIndex;
+    const prevEnd = this.renderedEndIndex;
+    for (let index = prevStart; index < prevEnd; index++) {
+      if (index >= startIndex && index < endIndex) {
+        continue;
+      }
+      const state = states[index];
+      if (state?.lineEl) {
+        state.lineEl.destroy({ children: true });
+        state.lineEl = null;
+        state.visible = false;
+      }
+    }
+    this.renderedStartIndex = startIndex;
+    this.renderedEndIndex = endIndex;
+
+    for (let index = startIndex; index < endIndex; index++) {
       const state = states[index];
       const lineTop = state.y;
       const lineBottom = lineTop + state.height * state.scale;
-
-      if (lineBottom <= windowTop || lineTop >= windowBottom) {
-        if (state.lineEl) {
-          state.lineEl.destroy({ children: true });
-          state.lineEl = null;
-          state.visible = false;
-        }
-        continue;
-      }
 
       let lineEl = state.lineEl;
       if (!lineEl) {
@@ -415,8 +584,12 @@ export class LyricRenderer {
         }
       }
 
-      lineEl.y = lineTop;
-      lineEl.scale.set(state.scale);
+      if (lineEl.y !== lineTop) {
+        lineEl.y = lineTop;
+      }
+      if (lineEl.scale.x !== state.scale) {
+        lineEl.scale.set(state.scale);
+      }
 
       const isVisible = lineBottom > 0 && lineTop < this.viewHeight;
       if (state.visible !== isVisible) {
@@ -442,13 +615,34 @@ export class LyricRenderer {
       return;
     }
 
-    const newLineIndex = findCurrentLineIndex(this.lyricData, this.currentTime);
+    const newLineIndex = this.resolveCurrentLineIndex();
     if (newLineIndex !== this.currentLineIndex) {
       this.switchToLine(newLineIndex);
     }
 
     // 普通行在切行或按需创建时已一次性高亮，只有逐字行需要每帧推进进度
     this.updateCurrentWordHighlight();
+  }
+
+  /** 顺序播放时直接复用当前行索引，仅切行、倒退或 seek 时二分查找 */
+  private resolveCurrentLineIndex(): number {
+    const data = this.lyricData;
+    const current = this.currentLineIndex;
+    const length = data.length;
+    if (length === 0) {
+      return -1;
+    }
+    if (current >= 0 && current < length) {
+      if (
+        this.currentTime >= data[current].time &&
+        (current + 1 >= length || this.currentTime < data[current + 1].time)
+      ) {
+        return current;
+      }
+    } else if (current < 0 && this.currentTime < data[0].time) {
+      return -1;
+    }
+    return findCurrentLineIndex(data, this.currentTime);
   }
 
   /** 切换高亮行：更新缩放目标、清除旧行、高亮新行、触发滚动 */
@@ -480,6 +674,9 @@ export class LyricRenderer {
     }
 
     this.currentLineIndex = newLineIndex;
+    this.wordHighlightIndex = -1;
+    this.wordHighlightState.wordIndex = -1;
+    this.wordHighlightState.progress = 0;
     this.runScaleAnimation();
   }
 
@@ -491,12 +688,15 @@ export class LyricRenderer {
     if (!lineData?.children?.length) {
       return;
     }
-    const { wordIndex, progress } = findWordHighlightState(
+    const state = findWordHighlightState(
       lineData,
-      this.currentTime
+      this.currentTime,
+      this.wordHighlightIndex,
+      this.wordHighlightState
     );
-    if (wordIndex >= 0) {
-      lineEl.highlight(progress, wordIndex);
+    this.wordHighlightIndex = state.wordIndex;
+    if (state.wordIndex >= 0) {
+      lineEl.highlight(state.progress, state.wordIndex);
     } else {
       lineEl.clearHighlight();
     }
@@ -543,6 +743,7 @@ export class LyricRenderer {
     this.scaleAnimActive = true;
     this.scaleAnimStartTime = performance.now();
     this.scaleAnimStartScales = this.lineStates.map(state => state.scale);
+    this.ensureTickerRunning();
   }
 
   private updateScaleAnimation(): void {
@@ -613,6 +814,7 @@ export class LyricRenderer {
         this.syncLineObjects();
       },
     });
+    this.ensureTickerRunning();
   }
 
   /** ScrollManager 每帧回调：仅更新轻量逻辑状态，帧末统一同步显示对象 */
@@ -657,8 +859,9 @@ export class LyricRenderer {
       this.scaleAnimActive = false;
     }
 
-    this.applyWheelScroll(deltaY);
+    this.pendingWheelDelta += deltaY;
     this.scheduleAutoScrollResume();
+    this.requestRender();
   };
 
   /** 按滚轮增量移动所有行并限制在可视边界内 */
@@ -705,6 +908,8 @@ export class LyricRenderer {
         this.currentLineIndex < this.lineStates.length
       ) {
         this.scrollTo(this.currentLineIndex, true);
+      } else {
+        this.requestRender();
       }
     }, this.USER_SCROLL_IDLE_DELAY);
   }
