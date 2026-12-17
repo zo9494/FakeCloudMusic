@@ -229,7 +229,7 @@ import {
 } from 'vue';
 import { useRoute } from 'vue-router';
 import { storeToRefs } from 'pinia';
-import { cloneDeep, throttle } from 'lodash-es';
+import { throttle } from 'lodash-es';
 
 import { getPlaylistDetail } from '@/api/playlist';
 import { useUserStore } from '@/store/user';
@@ -381,44 +381,35 @@ function useSearch(data: PlaylistDetail) {
   const searchVal = ref('');
   const search = () => {
     if (!searchVal.value) {
+      // origin 从未被改动过，直接还原即可
       data.playlist.tracks = origin;
       return;
     }
     if (origin) {
       const replaceValue = `<span class="s">$1</span>`;
       const searchReg = new RegExp(`(${searchVal.value})`, 'ig');
-      const tempTracks = cloneDeep(origin);
+      const highlight = (text: string) =>
+        text.replaceAll(searchReg, replaceValue);
       let index = 1;
-      data.playlist.tracks = tempTracks.filter(song => {
-        let flag = false;
-        // name
-        const newName = song.name.replaceAll(searchReg, replaceValue);
-        if (song.name !== newName) {
-          flag = true;
-          song.name = newName;
-        }
-        // ar
-        song.ar = song.ar.map(it => {
-          const newArName = it.name.replaceAll(searchReg, replaceValue);
-          if (it.name !== newArName) {
-            flag = true;
-            it.name = newArName;
-          }
-          return it;
+      const tracks: Track[] = [];
+      // 只浅拷贝需要高亮的字段，避免修改 origin，也避免深拷贝整个歌曲对象
+      origin.forEach(song => {
+        const name = highlight(song.name);
+        const ar = song.ar.map(it => {
+          const arName = highlight(it.name);
+          return arName === it.name ? it : { ...it, name: arName };
         });
-        // al
-        const newAlName = song.al.name.replaceAll(searchReg, replaceValue);
-        if (song.al.name !== newAlName) {
-          flag = true;
-          song.al.name = newAlName;
+        const alName = highlight(song.al.name);
+        const al = alName === song.al.name ? song.al : { ...song.al, name: alName };
+        const matched =
+          name !== song.name ||
+          al !== song.al ||
+          ar.some((it, i) => it !== song.ar[i]);
+        if (matched) {
+          tracks.push({ ...song, name, ar, al, index: index++ });
         }
-
-        if (flag) {
-          song.index = index;
-          index++;
-        }
-        return flag;
       });
+      data.playlist.tracks = tracks;
     }
   };
 
