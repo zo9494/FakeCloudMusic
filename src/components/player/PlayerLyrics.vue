@@ -2,6 +2,7 @@
   <Teleport to="body">
     <Transition name="slide-up">
       <div v-show="show" class="f-lyrics-bg">
+        <canvas ref="bgCanvasRef" class="f-lyrics-bg-canvas"></canvas>
         <div class="f-lyrics">
           <div class="f-lyrics-header">
             <div>
@@ -72,8 +73,10 @@ import ImageComponent from '@/components/PlaylistImage.vue';
 import ProgressBar from '@/components/player/PlayerProgressBar.vue';
 
 import LyricPlayer from './LyricsRenderer.vue';
-import { watch } from 'vue';
+import { onBeforeUnmount, ref, watch } from 'vue';
 import { LyricLine } from '@/utils/parseLyric';
+import { lyricsBackground } from '@/utils/background';
+import { LyricsBgRenderer } from '@/utils/LyricsBgRenderer';
 
 interface Props {
   progress: number;
@@ -93,6 +96,40 @@ const props = withDefaults(defineProps<Props>(), {
   bgColor: () => [245, 245, 245],
 });
 
+//#region 流光背景
+const bgCanvasRef = ref<HTMLCanvasElement | null>(null);
+let bgRenderer: LyricsBgRenderer | null = null;
+
+function ensureBgRenderer() {
+  if (bgRenderer || !bgCanvasRef.value) return;
+  const container = bgCanvasRef.value.parentElement;
+  if (!container) return;
+  bgRenderer = new LyricsBgRenderer({
+    canvas: bgCanvasRef.value,
+    container,
+  });
+  bgRenderer.setPalette(lyricsBackground.palette);
+  bgRenderer.setPlaying(props.playing);
+}
+
+const unsubscribeBg = lyricsBackground.subscribe(palette => {
+  bgRenderer?.setPalette(palette);
+});
+
+watch(
+  () => props.playing,
+  playing => {
+    bgRenderer?.setPlaying(playing);
+  }
+);
+
+onBeforeUnmount(() => {
+  unsubscribeBg();
+  bgRenderer?.destroy();
+  bgRenderer = null;
+});
+//#endregion
+
 //#region 控制是否显示歌词
 const show = defineModel<boolean>('show', { default: false });
 function toggleShow() {
@@ -102,11 +139,14 @@ watch(
   () => show.value,
   val => {
     if (val) {
+      ensureBgRenderer();
+      bgRenderer?.setActive(true);
       document.querySelectorAll('.no-drag-js').forEach(it => {
         it.classList.remove('no-drag-js');
         it.classList.add('drag-js');
       });
     } else {
+      bgRenderer?.setActive(false);
       document.querySelectorAll('.drag-js').forEach(it => {
         it.classList.remove('drag-js');
         it.classList.add('no-drag-js');
@@ -148,6 +188,16 @@ function onProgressChange(val: number) {
   height: 100vh;
   width: 100vw;
   z-index: 100;
+
+  &-canvas {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    pointer-events: none;
+  }
 }
 @media (prefers-color-scheme: dark) {
   .f-lyrics {
@@ -158,10 +208,9 @@ function onProgressChange(val: number) {
 }
 
 .f-lyrics {
-  &-bg {
-    background-color: var(--bg-color);
-    background-image: var(--bg-img);
-  }
+
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   background-size: cover;

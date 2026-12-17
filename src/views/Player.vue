@@ -271,9 +271,6 @@ Listener('APP:AUDIO_PREVIOUS', previous);
 </template>
 
 <style lang="scss">
-.bg {
-  background-size: cover;
-}
 
 .f-player {
   color: var(--font-color);

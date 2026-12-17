@@ -253,7 +253,10 @@ class ResponseBuilder {
     headers: Record<string, string>
   ): Response {
     return new Response(stream, {
-      headers: new Headers(headers),
+      headers: new Headers({
+        ...headers,
+        'Access-Control-Allow-Origin': '*',
+      }),
     });
   }
 
@@ -269,6 +272,7 @@ class ResponseBuilder {
         'Content-Range': contentRange,
         'Content-Length': contentLength.toString(),
         'Accept-Ranges': 'bytes',
+        'Access-Control-Allow-Origin': '*',
       },
     });
   }

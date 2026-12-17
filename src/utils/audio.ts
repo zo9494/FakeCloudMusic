@@ -170,10 +170,18 @@ export class FCMAudioPlayer {
 
   playing: boolean = false;
 
+  // 音频频谱分析（用于歌词流光背景随音乐律动）
+  private audioCtx: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private gainNode: GainNode | null = null;
+  private freqData: Uint8Array<ArrayBuffer> | null = null;
+
   // 播放模式
   private mode: number = 0;
   constructor(options?: Partial<Options>) {
     this.audio = new Audio();
+    // 允许 Web Audio 分析经 fcm-app 协议加载的音频（协议响应带 ACAO）
+    this.audio.crossOrigin = 'anonymous';
     this.audio.volume = options?.volume || 0.5;
     this.audio.src = options?.src || '';
     this.audio.preload = 'auto';
@@ -209,15 +217,88 @@ export class FCMAudioPlayer {
   }
 
   public get volume() {
-    return this.audio.volume;
+    return this.gainNode ? this.gainNode.gain.value : this.audio.volume;
   }
 
   public set volume(v: number) {
     const volume = Math.max(0, Math.min(1, v));
-    this.audio.volume = volume;
+    if (this.gainNode) {
+      // 接入频谱分析后由增益节点接管音量
+      this.gainNode.gain.value = volume;
+      this.audio.volume = 1;
+    } else {
+      this.audio.volume = volume;
+    }
+  }
+
+  private resumeAudioContext() {
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
+    }
+  }
+
+  /** 懒启用音频频谱分析，失败时返回 null（背景会使用模拟律动兜底） */
+  enableAnalyser(): AnalyserNode | null {
+    if (this.analyser) {
+      this.resumeAudioContext();
+      return this.analyser;
+    }
+    if (typeof AudioContext === 'undefined') return null;
+    try {
+      const ctx = new AudioContext();
+      const source = ctx.createMediaElementSource(this.audio);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.8;
+      const gain = ctx.createGain();
+      // 使用增益节点接管音量，避免媒体元素音量与音频通路叠加
+      gain.gain.value = this.audio.volume;
+      source.connect(analyser);
+      analyser.connect(gain);
+      gain.connect(ctx.destination);
+      this.audio.volume = 1;
+      this.audioCtx = ctx;
+      this.analyser = analyser;
+      this.gainNode = gain;
+      this.freqData = new Uint8Array(analyser.frequencyBinCount);
+      this.resumeAudioContext();
+      return analyser;
+    } catch (error) {
+      console.warn('启用音频频谱分析失败，背景将使用模拟律动:', error);
+      return null;
+    }
+  }
+
+  /** 读取当前的低频与中高频能量（0~1），不可用时返回 null */
+  readAudioLevels(): { bass: number; energy: number } | null {
+    if (
+      !this.analyser ||
+      !this.freqData ||
+      !this.audioCtx ||
+      this.audioCtx.state !== 'running'
+    ) {
+      return null;
+    }
+    this.analyser.getByteFrequencyData(this.freqData);
+    const data = this.freqData;
+    const len = data.length;
+    const binHz = this.audioCtx.sampleRate / this.analyser.fftSize;
+    const bassEnd = Math.min(len - 1, Math.max(2, Math.round(220 / binHz)));
+    const midEnd = Math.min(
+      len,
+      Math.max(bassEnd + 1, Math.round(4000 / binHz))
+    );
+    let bassSum = 0;
+    for (let i = 1; i < bassEnd; i++) bassSum += data[i];
+    let energySum = 0;
+    for (let i = bassEnd; i < midEnd; i++) energySum += data[i];
+    const bass = bassSum / Math.max(1, bassEnd - 1) / 255;
+    const energy = energySum / Math.max(1, midEnd - bassEnd) / 255;
+    return { bass, energy };
   }
 
   play() {
+    this.resumeAudioContext();
     if (this.audio.src) {
       this.audio.play().catch(error => {
         console.error('播放失败:', error);
@@ -310,6 +391,7 @@ export class FCMAudioPlayer {
     const self = this;
     self.audio.addEventListener('play', () => {
       self.playing = true;
+      self.resumeAudioContext();
       self.triggerEvent('play');
     });
     self.audio.addEventListener('pause', () => {
