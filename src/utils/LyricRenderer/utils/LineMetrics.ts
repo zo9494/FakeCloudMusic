@@ -133,7 +133,7 @@ function computeLyricLineHeight(
     if (line.translateText) {
       total += measureWrappedTextHeight(
         line.translateText,
-        style.fontSize * 0.6,
+        style.fontSize * 0.8,
         maxWidth,
       );
     }

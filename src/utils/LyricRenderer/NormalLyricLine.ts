@@ -52,7 +52,7 @@ export class NormalLyricLine extends Container implements BaseLyricLine {
         text: lyric.translateText,
         style: {
           fill: this.style.normal.color,
-          fontSize: this.style.fontSize,
+          fontSize: this.style.fontSize * 0.8,
           wordWrap: true,
           wordWrapWidth: this.maxWidth,
           breakWords: true,
